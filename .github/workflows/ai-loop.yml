@@ -1,0 +1,54 @@
+name: AI Autonomous Rust Dev Loop
+
+on:
+  workflow_dispatch: # Umožní ruční spuštění tlačítkem
+  schedule:
+    - cron: '0 2 * * *' # Automatické spuštění každý den ve 02:00 UTC
+
+permissions:
+  contents: write # Povolení pro AI ukládat kód zpět do repozitáře
+
+jobs:
+  build-with-ai:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55 # Bezpečný limit, aby se stihly uložit změny
+
+    steps:
+      - name: Stažení repozitáře
+        uses: actions/checkout@v4
+
+      - name: Instalace Rustu
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Instalace AI agenta (Aider)
+        run: |
+          python -m pip install --upgrade pip
+          pip install aider-chat
+
+      - name: Nastavení Git identity
+        run: |
+          git config --global user.name "AI-Builder-Bot"
+          git config --global user.email "bot@://github.com"
+
+      - name: Inicializace Rust projektu (pokud neexistuje)
+        run: |
+          if [ ! -f "Cargo.toml" ]; then
+            cargo init --name rust_browser
+          fi
+
+      - name: Spuštění AI vývojového cyklu
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          # Spustí Aider s modelem Gemini, přečte CONTEXT.md a upraví kód
+          aider --model gemini/gemini-2.5-pro \
+                --yes \
+                --auto-commits \
+                --test-cmd "cargo test" \
+                --auto-test \
+                CONTEXT.md Cargo.toml src/main.rs \
+                --message "Přečti CONTEXT.md, splň další bod v pořadí, napiš k němu testy a aktualizuj CONTEXT.md."
+
+      - name: Uložení pokroku na GitHub
+        run: |
+          git push

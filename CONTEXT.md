@@ -1,20 +1,43 @@
-# Projekt: Rust Browser & Custom JS Engine
+# Rust Browser & Custom JavaScript Engine
 
-## Cíl projektu
-Vytvořit modulární prohlížeč v čistém Rustu bez závislosti na Electronu.
-1. Fáze: Základní kostra vlastního JavaScript enginu (Lexer, Parser, AST, Bytecode VM) v čistém Rustu.
-2. Fáze: Síťový modul (blokování trackerů, odstraňování UTM parametrů, podpora DoH DNS jako AdGuard/Quad9).
-3. Fáze: Izolace cookies po doménách a vykreslovací vrstva s UI.
+## Project goal
 
-## Aktuální stav
-- [ ] Inicializace Cargo projektu (`cargo init`)
-- [ ] Základní Lexer pro JavaScript (tokenizace čísel, řetězců, klíčových slov)
-- [ ] Základní Parser a AST
-- [ ] Jednoduchý interpret / VM pro základní aritmetiku a proměnné
+Build a modular browser in Rust with incremental, auditable components.
+Security and compatibility are engineering goals, not absolute guarantees.
 
-## Instrukce pro AI agenta při každém spuštění
-1. Přečti tento soubor a zkontroluj existující kód ve složce `src/`.
-2. Vyber první nesplněný úkol ze sekce Aktuální stav.
-3. Implementuj ho v čistém Rustu (bez `unsafe` bloků, pokud nejsou nezbytné).
-4. Spusť `cargo test` a oprav případné chyby kompilace.
-5. Aktualizuj tento soubor `CONTEXT.md` (odškrtni hotové úkoly a popiš další krok).
+## Architecture
+
+- JavaScript: Lexer -> AST -> bytecode compiler -> safe VM -> measured optimizations.
+- HTML/CSS: own tokenizer and parser where practical; model browser invariants explicitly.
+- Network: ad/tracker filtering, tracking-parameter removal, configurable DoH, bounded caches.
+- Cookies: origin and partition isolation, expiration, secure attributes and third-party opt-in.
+- UI: setup, preferences, themes, accessiblity controls and normal browser navigation features.
+- Performance: zero-copy where lifetime-safe, portable SIMD fallbacks, Criterion benchmarks,
+  and profile-guided optimization only after representative fixtures exist.
+
+## Milestone status
+
+- [x] Basic Cargo library scaffold
+- [x] Criterion baseline benchmark
+- [ ] JavaScript lexer
+- [ ] JavaScript parser and typed AST
+- [ ] Bytecode compiler
+- [ ] Safe VM and arithmetic/variable execution
+- [ ] Measured bytecode optimizations
+- [ ] HTML parser and DOM model
+- [ ] CSS parser and style model
+- [ ] Network filter and tracking URL cleanup
+- [ ] DNS-over-HTTPS provider support
+- [ ] Isolated cookie storage
+- [ ] Accessible setup and preferences UI
+- [ ] Platform builds and security review
+
+## Agent rules
+
+1. Read this file and `.github/copilot-instructions.md`.
+2. Inspect existing code and select only the first unfinished milestone.
+3. Implement the smallest complete, tested unit for that milestone.
+4. Run formatting, Clippy, tests and benchmark compilation.
+5. Add a benchmark for a new performance-critical module.
+6. Update this file only when work is verified.
+7. Never edit workflows, CI secrets or push directly to protected branches.

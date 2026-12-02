@@ -1,0 +1,30 @@
+[package]
+name = "rust_browser"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = 3
+panic = "abort"
+strip = "symbols"
+
+[profile.release-with-debug]
+inherits = "release"
+strip = false
+debug = true
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "baseline"
+harness = false

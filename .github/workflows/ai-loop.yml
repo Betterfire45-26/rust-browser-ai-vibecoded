@@ -28,7 +28,7 @@ jobs:
       - name: Nastavení Git identity
         run: |
           git config --global user.name "AI-Builder-Bot"
-          git config --global user.email "bot@://github.com"
+          git config --global user.email "bot@users.noreply.github.com"
 
       - name: Inicializace Rust projektu (pokud neexistuje)
         run: |

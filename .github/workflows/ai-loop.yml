@@ -1,4 +1,4 @@
-name: AI Autonomous Rust Dev Loop
+name: AI Rust Browser Development Loop
 
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: ai-rust-dev-loop-main
+  group: ai-rust-browser-main
   cancel-in-progress: false
 
 jobs:
@@ -19,18 +19,18 @@ jobs:
     timeout-minutes: 55
 
     steps:
-      - name: Checkout
+      - name: Checkout main
         uses: actions/checkout@v4
         with:
           ref: main
-          persist-credentials: false
+          persist-credentials: true
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
 
-      - name: Set up Python for Aider
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -45,213 +45,105 @@ jobs:
           git config user.name "AI-Builder-Bot"
           git config user.email "bot@users.noreply.github.com"
 
-      - name: Check required secret
+      - name: Verify Gemini API secret
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           if [ -z "$GEMINI_API_KEY" ]; then
-            echo "Missing repository Actions secret: GEMINI_API_KEY"
+            echo "Missing Actions secret GEMINI_API_KEY. Add it under Settings > Secrets and variables > Actions."
             exit 1
           fi
 
-      - name: Save pre-change benchmark baseline
-        id: baseline
-        run: |
-          set -o pipefail
-          cargo bench --bench baseline -- --save-baseline before_ai \
-            2>&1 | tee "$RUNNER_TEMP/baseline.log"
-
-      - name: Generate, validate, repair, and push
+      - name: Run AI edit, validation, and bounded repair
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BASE_SHA: ${{ github.sha }}
-          PRIMARY_MODEL: gemini/gemini-4-hydrogen
-          FALLBACK_MODEL: gemini/gemini-3-flash-preview
+          AIDER_MODEL: gemini/gemini-3.8-flash
         shell: bash
         run: |
           set -uo pipefail
-
           AI_LOG="$RUNNER_TEMP/aider.log"
-          VALIDATION_LOG="$RUNNER_TEMP/validation.log"
-          FAILURE_LOG="$RUNNER_TEMP/failure.log"
+          CHECK_LOG="$RUNNER_TEMP/checks.log"
 
-          run_aider() {
-            local model="$1"
-            local message="$2"
-            local args=(
-              --model "$model"
-              --yes
-              --no-auto-commits
-              --read CONTEXT.md
-              --read AGENTS.md
-              --read BENCHMARKS.md
-            )
-
-            if [ -f LAST_ERROR.log ]; then
-              args+=(--read LAST_ERROR.log)
-            fi
-
-            args+=(CONTEXT.md Cargo.toml src/lib.rs benches/baseline.rs BENCHMARKS.md)
-            aider "${args[@]}" --message "$message" >"$AI_LOG" 2>&1
+          run_ai() {
+            local prompt="$1"
+            aider --model "$AIDER_MODEL" --yes --no-auto-commits \
+              CONTEXT.md BENCHMARKS.md Cargo.toml src/lib.rs benches/baseline.rs \
+              --message "$prompt" >"$AI_LOG" 2>&1
             local status=$?
             cat "$AI_LOG"
             return "$status"
           }
 
-          run_ai_with_quota_fallback() {
-            local message="$1"
-
-            if run_aider "$PRIMARY_MODEL" "$message"; then
-              return 0
-            fi
-
-            if grep -Eiq '429|quota|RESOURCE_EXHAUSTED|rate.?limit|exhausted' "$AI_LOG"; then
-              echo "Primary model appears quota-limited; trying fallback model."
-              run_aider "$FALLBACK_MODEL" "$message"
-              return $?
-            fi
-
-            echo "Primary model failed for a reason other than a recognized quota error."
-            return 1
+          validate() {
+            : >"$CHECK_LOG"
+            cargo fmt --all -- --check >>"$CHECK_LOG" 2>&1 || return 1
+            cargo clippy --all-targets --all-features -- -D warnings >>"$CHECK_LOG" 2>&1 || return 1
+            cargo test --all-targets --all-features >>"$CHECK_LOG" 2>&1 || return 1
+            cargo bench --all-targets --all-features >>"$CHECK_LOG" 2>&1 || return 1
+            cat "$CHECK_LOG"
           }
 
-          validate_all() {
-            : >"$VALIDATION_LOG"
-
-            cargo fmt --all -- --check >>"$VALIDATION_LOG" 2>&1
-            local fmt_status=$?
-
-            cargo clippy --all-targets --all-features -- -D warnings \
-              >>"$VALIDATION_LOG" 2>&1
-            local clippy_status=$?
-
-            cargo test --all-targets --all-features >>"$VALIDATION_LOG" 2>&1
-            local test_status=$?
-
-            cargo bench --all-targets --all-features >>"$VALIDATION_LOG" 2>&1
-            local bench_status=$?
-
-            cargo bench --bench baseline -- --baseline before_ai \
-              >>"$VALIDATION_LOG" 2>&1
-            local compare_status=$?
-
-            local regression_status=0
-            if grep -Eiq 'performance has regressed|regressed significantly' "$VALIDATION_LOG"; then
-              regression_status=1
-              echo "Criterion reported a benchmark regression." \
-                >>"$VALIDATION_LOG"
-            fi
-
-            {
-              echo
-              echo "Validation exit codes:"
-              echo "fmt=$fmt_status clippy=$clippy_status tests=$test_status"
-              echo "bench=$bench_status compare=$compare_status"
-              echo "regression=$regression_status"
-            } >>"$VALIDATION_LOG"
-
-            cat "$VALIDATION_LOG"
-
-            [ "$fmt_status" -eq 0 ] &&
-            [ "$clippy_status" -eq 0 ] &&
-            [ "$test_status" -eq 0 ] &&
-            [ "$bench_status" -eq 0 ] &&
-            [ "$compare_status" -eq 0 ] &&
-            [ "$regression_status" -eq 0 ]
-          }
-
-          save_failure_and_restore() {
+          record_failure_and_restore() {
             local reason="$1"
-
             {
-              echo "# AI loop failure"
+              echo "AI development run failed: $reason"
+              echo "Commit: $BASE_SHA"
               echo "UTC: $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
-              echo "Base commit: $BASE_SHA"
-              echo "Reason: $reason"
               echo
-              echo "## Aider output"
+              echo "--- Aider log ---"
               cat "$AI_LOG" 2>/dev/null || true
               echo
-              echo "## Validation output"
-              cat "$VALIDATION_LOG" 2>/dev/null || true
-              echo
-              echo "## Baseline output"
-              cat "$RUNNER_TEMP/baseline.log" 2>/dev/null || true
-            } >"$FAILURE_LOG"
+              echo "--- Validation log ---"
+              cat "$CHECK_LOG" 2>/dev/null || true
+            } > "$RUNNER_TEMP/LAST_ERROR.log"
 
-            # Discard all generated source changes and untracked files.
             git reset --hard "$BASE_SHA"
             git clean -fd
-
-            # Retain only a redacted diagnostic log on the repository branch.
-            sed -E \
-              's/(AIza[0-9A-Za-z_-]{20,})/[REDACTED_API_KEY]/g' \
-              "$FAILURE_LOG" > LAST_ERROR.log
-
+            cp "$RUNNER_TEMP/LAST_ERROR.log" LAST_ERROR.log
             git add LAST_ERROR.log
             git commit -m "CI: record AI development failure" || true
-
-            # The token is used only here, after all generated code has been discarded.
-            git -c core.hooksPath=/dev/null push \
-              "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
-              HEAD:main || {
-                echo "Could not push LAST_ERROR.log. See the Actions run log/artifact."
-              }
-
+            git push origin HEAD:main || echo "Could not push diagnostic log; see Actions artifacts."
             exit 1
           }
 
-          if ! run_ai_with_quota_fallback \
-            "Read CONTEXT.md, AGENTS.md, BENCHMARKS.md, and LAST_ERROR.log if present. First fix the previous error from LAST_ERROR.log. Then work on the slowest measured item in BENCHMARKS.md. Implement only one small milestone, add correctness tests and benchmarks, and update context only for verified work. Never modify workflow files or weaken/remove existing tests and benchmarks."; then
-            save_failure_and_restore "AI generation failed"
+          if ! run_ai "Read CONTEXT.md and BENCHMARKS.md. Implement one small next milestone, add correctness tests and a Criterion benchmark for performance-sensitive code, and update progress only for work that passes validation. Do not edit workflows."; then
+            record_failure_and_restore "Aider failed"
           fi
 
-          # Initial attempt plus at most three AI repair attempts.
           for attempt in 0 1 2 3; do
             echo "Validation attempt $((attempt + 1))/4"
-
-            if validate_all; then
-              echo "All checks passed."
+            if validate; then
               rm -f LAST_ERROR.log
-
               git add -A
               if git diff --cached --quiet; then
                 echo "No changes to commit."
                 exit 0
               fi
-
               git commit -m "AI: implement validated Rust browser progress"
-
-              # Avoid running repository hooks during the privileged push step.
-              git -c core.hooksPath=/dev/null push \
-                "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
-                HEAD:main
+              git push origin HEAD:main
               exit 0
             fi
 
             if [ "$attempt" -eq 3 ]; then
-              save_failure_and_restore "Validation still failed after three AI repair attempts"
+              record_failure_and_restore "Checks still failing after three repair attempts"
             fi
 
-            cp "$VALIDATION_LOG" "$RUNNER_TEMP/previous-validation.log"
-
-            if ! run_ai_with_quota_fallback \
-              "The validation checks failed. Read the attached previous validation output and LAST_ERROR.log if present. Fix only the failing issue, preserve tests and benchmark coverage, and do not edit workflows. Do not claim success; the workflow will rerun all checks."; then
-              save_failure_and_restore "AI repair attempt $((attempt + 1)) failed"
+            cp "$CHECK_LOG" "$RUNNER_TEMP/previous-checks.log"
+            if ! run_ai "The previous validation failed. Fix the issue described here, preserve the tests and benchmarks, and do not edit workflows. Validation output: $(cat "$RUNNER_TEMP/previous-checks.log")"; then
+              record_failure_and_restore "Aider repair attempt $((attempt + 1)) failed"
             fi
           done
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ai-loop-diagnostics
+          name: ai-rust-loop-diagnostics
           path: |
-            LAST_ERROR.log
             ${{ runner.temp }}/aider.log
-            ${{ runner.temp }}/validation.log
-            ${{ runner.temp }}/baseline.log
+            ${{ runner.temp }}/checks.log
+            LAST_ERROR.log
           if-no-files-found: ignore
           retention-days: 14

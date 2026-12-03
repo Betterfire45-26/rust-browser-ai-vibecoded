@@ -1,53 +1,69 @@
-# Rust Browser — řídicí plán a trvalý kontext
+# Rust Browser — project direction and autonomous work plan
 
-## Cíl
+## North-star goal
 
-Budovat postupně bezpečný, výkonný a testovatelný prohlížeč. Nesmíme tvrdit, že software je 100% bezpečný, bez exploitů, nejrychlejší na světě nebo načte každou stránku. Výkon a kompatibilitu měřit na konkrétních testech a stránkách.
+Build a Rust-based browser application that pursues excellent compatibility, speed, security, accessibility, and user-facing features. Treat these as measurable engineering goals, not claims of perfection. The browser must not claim universal site support, zero defects, or superiority to Thorium without reproducible evidence.
 
-## Kritická rozhodnutí o architektuře
+## Architecture strategy
 
-- `boa_engine` je existující JavaScript engine. Jeho použití znamená, že JS engine není celý napsán od nuly. Zpočátku ho lze použít jako kompatibilní referenční/runtime vrstvu; vlastní Lexer → AST → Bytecode VM musí být samostatná komponenta, pokud se tento cíl zachová.
-- Cranelift není automatický JIT plugin pro Boa. Integrace Boa s Cranelift je samostatný výzkumný úkol a nesmí se označovat za hotovou, dokud neexistuje prototyp, testy a měření.
-- Cíl porazit V8/Chromium/Blink nebo jiné prohlížeče není slib. Před jakýmkoli tvrzením je nutná reprodukovatelná sada benchmarků na stejném hardwaru, nastavení a verzích.
-- Vykreslovací jádro `servo` nebo `blitz` je existující software, nikoli vlastní renderer. Před integrací ověřit platformní podporu, licenční podmínky, bezpečnost a skutečnou kompatibilitu.
-- `unsafe` v našem kódu zakazovat, pokud není nezbytné, úzce izolované, zdůvodněné invarianty a pokryté testy. Závislosti mohou interně používat `unsafe`; prověřovat je samostatně.
+- Prefer integrating and contributing to mature, auditable open-source Rust/browser components over reimplementing every subsystem. Evaluate Servo and related projects for rendering, DOM, CSS, JavaScript integration, platform support, project health, license compatibility, and build feasibility before choosing.
+- Reuse does not mean blindly downloading or executing arbitrary repositories. Pin dependencies, review licenses and provenance, audit advisories, inspect build scripts, and run untrusted tests/builds without API keys or write tokens.
+- Keep the browser shell, navigation, profiles, settings, UI, and product-specific features modular around the chosen engine.
+- Use existing engines such as Boa only when their compatibility and performance fit; be explicit that they are existing components. Cranelift is not a drop-in JIT for Boa; investigate integration separately and benchmark it before adoption.
+- Minimize unsafe code in project-owned modules. Document any necessary unsafe block and its safety invariants. Audit unsafe dependencies as a separate task.
 
-## Pořadí práce
+## Agent rules for every scheduled/manual run
 
-1. U každého běhu nejdřív přečti `LAST_ERROR.log`, pokud existuje, a oprav jeho první nevyřešenou příčinu.
-2. Projdi `BENCHMARKS.md`; vybírej nejpomalejší měřenou část, ne odhad.
-3. Vyber jeden malý dokončitelný úkol. Nepřepisuj nesouvisející moduly.
-4. Přidej korektnostní testy a benchmark pro nový výkonnostně kritický modul.
-5. Spusť formatting, Clippy, testy a benchmarky. Aktualizuj stav jen po úspěšné validaci.
-6. Nikdy neupravuj workflow, tajné údaje, benchmark reference ani testy s cílem obejít kontrolu.
+1. Read `LAST_ERROR.log` first if present; find its unresolved root cause before taking another feature task.
+2. Read `BENCHMARKS.md`, the architecture docs, tests, and current issue/backlog.
+3. Implement one small, independent, verifiable milestone per run. Do not attempt the whole browser in one change.
+4. Add tests for behavior, security boundaries, failure cases, and relevant compatibility. Add a representative benchmark only for performance-sensitive code.
+5. Never edit workflow/security policy, remove or weaken tests, fabricate benchmark results, or claim functionality not implemented.
+6. Keep dependencies minimal and pinned by `Cargo.lock`; justify each new dependency and check license, maintenance, provenance, and known advisories.
+7. The workflow validates the candidate in parallel without secrets. Only passing changes are committed directly to `main`. If a check fails, do not publish the candidate; logs/artifacts explain the failure.
+8. Do not expose `GEMINI_API_KEY` or a write token to compilation, tests, benchmarks, dependency build scripts, or generated code.
 
-## Bezpečnostní a výkonová pravidla
+## Staged product roadmap
 
-- Nedůvěryhodný HTML, CSS, JavaScript a síťová data mají limity délky, hloubky, času a alokací.
-- Zero-copy používat, jen pokud jsou vlastnictví a životnosti bezpečné a API zůstává srozumitelné.
-- SIMD používat jen s korektní fallback cestou a testy ekvivalence.
-- Neobcházet OS, GPU nebo ovladačové bezpečnostní hranice.
-- Cookies a úložiště izolovat podle originu/partition key. Třetí strany blokovat ve výchozím nastavení, s jasným uživatelským nastavením.
-- Síťový filtr musí mít testy falešně pozitivních i falešně negativních případů. UTM parametry odstraňovat pouze z explicitního seznamu a zachovat význam URL.
-- DoH musí ověřovat TLS a nesmí potichu přecházet na nešifrované DNS.
-- Při selhání testů/benchmarků zahodit neověřený kód a zachovat diagnostiku v `LAST_ERROR.log`.
+### Phase 0 — foundation
+- [ ] Decide whether to build on Servo or another maintained rendering engine; document trade-offs and licenses.
+- [ ] Define supported first platform, Rust toolchain, build instructions, and MVP acceptance tests.
+- [ ] Add CI for formatting, Clippy, tests, benchmark reporting, and dependency audit.
+- [ ] Establish reproducible build metadata and dependency policy.
 
-## Milníky
+### Phase 1 — usable browser shell
+- [ ] Window, tabs, address/search bar, navigation, back/forward/reload, progress, stop, and error pages.
+- [ ] History, bookmarks, downloads, find-in-page, zoom, print, and keyboard shortcuts.
+- [ ] Profiles, persistent/private sessions, clear-data controls, and user settings.
+- [ ] Accessible UI, localization foundations, and robust platform packaging/updating.
 
-- [x] Cargo scaffold a Criterion baseline
-- [ ] Zkontrolovat závislosti a sestavení Boa/Cranelift na stabilním Rustu
-- [ ] JavaScript lexer s rozsahy zdrojového textu
-- [ ] AST a parser pro malou dokumentovanou podmnožinu jazyka
-- [ ] Bytecode compiler a bezpečná VM
-- [ ] Ověřit proveditelnost integrace Cranelift; oddělit od VM
-- [ ] HTML tokenizer/parser s limity a testy
-- [ ] CSS tokenizer/parser a selektory
-- [ ] Síťový filtr a bezpečné čištění tracking parametrů
-- [ ] DoH s ověřením TLS a definovaným chováním při chybě
-- [ ] Izolované cookie úložiště
-- [ ] Přístupné UI, nastavení, překlad, zoom a hledání
-- [ ] Platformní buildy a bezpečnostní review
+### Phase 2 — web platform and compatibility
+- [ ] Integrate selected DOM/HTML, CSS/layout/paint, JavaScript, image, font, media, and web API components.
+- [ ] Add Web Platform Tests coverage and a curated real-site compatibility suite.
+- [ ] Track pass rates by test category and platform; fix regressions before adding broad claims.
+- [ ] Test forms, storage, workers, canvas, WebAssembly, WebGL/WebGPU, media, service workers, and international text according to supported engine capabilities.
 
-## Stav
+### Phase 3 — networking and privacy
+- [ ] HTTP/1.1, HTTP/2, HTTP/3 where supported; TLS certificate validation and clear error handling.
+- [ ] Proxy configuration, optional verified DoH, DNS caching, safe redirects, and resource limits.
+- [ ] Content blocking with maintainable lists, transparent exceptions, and false-positive tests.
+- [ ] Tracking-parameter cleanup using an explicit list; preserve URL semantics.
+- [ ] Cookie/storage isolation by origin and private profile; clear site data and permission controls.
+- [ ] Permissions for camera, microphone, location, notifications, clipboard, and downloads; deny by default where appropriate.
 
-`BENCHMARKS.md` obsahuje základní měření. Úspěšný stav se přijímá pouze po průchodu kontrolami workflow. Při neúspěšném běhu workflow vrací zdrojový kód na commit před AI změnou a zachová diagnostický log.
+### Phase 4 — security and reliability
+- [ ] Process/site isolation and sandboxing using supported OS boundaries.
+- [ ] Threat model, security disclosure process, fuzzing of parsers and protocols, and regression corpus.
+- [ ] Dependency/license/advisory monitoring, SBOM, reproducible release builds, and signing.
+- [ ] Safe handling of malformed content, decompression limits, timeouts, memory limits, and crash recovery.
+- [ ] Accessibility/security reviews and privacy tests before release.
+
+### Phase 5 — performance
+- [ ] Establish repeatable same-machine benchmarks for startup, navigation, DOM/layout, JavaScript, memory, and scrolling.
+- [ ] Benchmark against pinned browser versions and identical settings/data; include cold/warm runs and uncertainty.
+- [ ] Optimize measured bottlenecks only. Require correctness tests and before/after evidence for optimizations.
+- [ ] Evaluate parallelism, caching, SIMD, zero-copy, GPU paths, and JIT only where profiling demonstrates value and safe fallbacks exist.
+
+## Acceptance policy
+
+A feature is complete only when its implementation, tests, error behavior, docs, and platform constraints are recorded. Performance claims require reproducible data. Compatibility is reported as measured coverage, not "any page". Security is continuously assessed and never described as perfect.

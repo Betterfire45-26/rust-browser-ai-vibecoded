@@ -5,30 +5,28 @@ on:
   schedule:
     - cron: "0 2 * * *"
 
+# Read-only by default. Only the final publish job gets contents:write.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ai-rust-browser-main
   cancel-in-progress: false
 
 jobs:
-  build-with-ai:
+  generate:
+    name: Generate with quota-aware Gemini fallback
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 55
-
+    timeout-minutes: 35
+    outputs:
+      patch: ${{ steps.patch.outputs.present }}
     steps:
-      - name: Checkout main
+      - name: Checkout main without write credentials
         uses: actions/checkout@v4
         with:
           ref: main
-          persist-credentials: true
-
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -40,110 +38,238 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install aider-chat
 
-      - name: Configure Git identity
-        run: |
-          git config user.name "AI-Builder-Bot"
-          git config user.email "bot@users.noreply.github.com"
-
-      - name: Verify Gemini API secret
+      - name: Run one task, handing context through available models
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          if [ -z "$GEMINI_API_KEY" ]; then
-            echo "Missing Actions secret GEMINI_API_KEY. Add it under Settings > Secrets and variables > Actions."
-            exit 1
-          fi
-
-      - name: Run AI edit, validation, and bounded repair
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BASE_SHA: ${{ github.sha }}
-          AIDER_MODEL: gemini/gemini-3.8-flash
+          # Override with repository variable GEMINI_MODEL_CANDIDATES (comma-separated
+          # LiteLLM/Aider model IDs) after confirming IDs and access in AI Studio.
+          GEMINI_MODEL_CANDIDATES: ${{ vars.GEMINI_MODEL_CANDIDATES || 'gemini/gemini-4-hydrogen,gemini/gemini-3.1-pro,gemini/gemini-3-flash,gemini/gemini-2-flash,gemini/gemini-2.5-flash-lite,gemini/gemini-3.6-flash,gemini/gemini-3.1-flash-lite,gemini/gemini-3.5-flash-lite,gemini/gemini-2-flash-lite' }}
+          AIDER_TIMEOUT_SECONDS: "120"
         shell: bash
         run: |
           set -uo pipefail
-          AI_LOG="$RUNNER_TEMP/aider.log"
-          CHECK_LOG="$RUNNER_TEMP/checks.log"
+          test -n "$GEMINI_API_KEY" || { echo "Missing Actions secret GEMINI_API_KEY"; exit 1; }
+          HANDOFF="$RUNNER_TEMP/ai-handoff.md"
+          LOG_DIR="$RUNNER_TEMP/model-logs"
+          mkdir -p "$LOG_DIR"
+          {
+            echo "# AI run context handoff"
+            echo "Base revision: $GITHUB_SHA"
+            echo "Each model receives the same working tree plus this handoff. Continue the same bounded task; inspect existing edits before changing them."
+            if [ -f LAST_ERROR.log ]; then
+              echo
+              echo "## Previous failure diagnosis"
+              cat LAST_ERROR.log
+            fi
+          } > "$HANDOFF"
 
-          run_ai() {
-            local prompt="$1"
-            aider --model "$AIDER_MODEL" --yes --no-auto-commits \
-              CONTEXT.md BENCHMARKS.md Cargo.toml src/lib.rs benches/baseline.rs \
-              --message "$prompt" >"$AI_LOG" 2>&1
-            local status=$?
-            cat "$AI_LOG"
-            return "$status"
-          }
+          PROMPT="Read CONTEXT.md, BENCHMARKS.md, and the handoff file. First address the first unresolved failure if one exists, otherwise implement exactly one small, testable next browser milestone. Inspect any existing working-tree edits before modifying files. Add behavior tests and a representative benchmark when relevant. Do not edit .github workflow/security policy, weaken tests, or claim unimplemented features. Update project status honestly."
+          IFS=',' read -r -a MODELS <<< "$GEMINI_MODEL_CANDIDATES"
+          success=0
+          index=0
+          for model in "${MODELS[@]}"; do
+            model="$(printf '%s' "$model" | xargs)"
+            [ -n "$model" ] || continue
+            index=$((index + 1))
+            log="$LOG_DIR/model-$index.log"
+            echo "Trying model $index/${#MODELS[@]}: $model (bounded to ${AIDER_TIMEOUT_SECONDS}s)"
+            aider --model "$model" --yes --no-auto-commits \
+              --read CONTEXT.md --read BENCHMARKS.md --read "$HANDOFF" \
+              CONTEXT.md Cargo.toml src/lib.rs benches/baseline.rs BENCHMARKS.md \
+              --message "$PROMPT" >"$log" 2>&1
+            status=$?
+            cat "$log"
+            if [ "$status" -eq 0 ]; then
+              echo "Aider completed using $model."
+              success=1
+              break
+            fi
 
-          validate() {
-            : >"$CHECK_LOG"
-            cargo fmt --all -- --check >>"$CHECK_LOG" 2>&1 || return 1
-            cargo clippy --all-targets --all-features -- -D warnings >>"$CHECK_LOG" 2>&1 || return 1
-            cargo test --all-targets --all-features >>"$CHECK_LOG" 2>&1 || return 1
-            cargo bench --all-targets --all-features >>"$CHECK_LOG" 2>&1 || return 1
-            cat "$CHECK_LOG"
-          }
-
-          record_failure_and_restore() {
-            local reason="$1"
+            echo "Model $model returned status $status; preserving its output and current workspace for the next model."
             {
-              echo "AI development run failed: $reason"
-              echo "Commit: $BASE_SHA"
-              echo "UTC: $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
               echo
-              echo "--- Aider log ---"
-              cat "$AI_LOG" 2>/dev/null || true
+              echo "## Previous model attempt $index: $model (exit $status)"
+              tail -c 12000 "$log" || true
               echo
-              echo "--- Validation log ---"
-              cat "$CHECK_LOG" 2>/dev/null || true
-            } > "$RUNNER_TEMP/LAST_ERROR.log"
-
-            git reset --hard "$BASE_SHA"
-            git clean -fd
-            cp "$RUNNER_TEMP/LAST_ERROR.log" LAST_ERROR.log
-            git add LAST_ERROR.log
-            git commit -m "CI: record AI development failure" || true
-            git push origin HEAD:main || echo "Could not push diagnostic log; see Actions artifacts."
-            exit 1
-          }
-
-          if ! run_ai "Read CONTEXT.md and BENCHMARKS.md. Implement one small next milestone, add correctness tests and a Criterion benchmark for performance-sensitive code, and update progress only for work that passes validation. Do not edit workflows."; then
-            record_failure_and_restore "Aider failed"
-          fi
-
-          for attempt in 0 1 2 3; do
-            echo "Validation attempt $((attempt + 1))/4"
-            if validate; then
-              rm -f LAST_ERROR.log
-              git add -A
-              if git diff --cached --quiet; then
-                echo "No changes to commit."
-                exit 0
-              fi
-              git commit -m "AI: implement validated Rust browser progress"
-              git push origin HEAD:main
-              exit 0
-            fi
-
-            if [ "$attempt" -eq 3 ]; then
-              record_failure_and_restore "Checks still failing after three repair attempts"
-            fi
-
-            cp "$CHECK_LOG" "$RUNNER_TEMP/previous-checks.log"
-            if ! run_ai "The previous validation failed. Fix the issue described here, preserve the tests and benchmarks, and do not edit workflows. Validation output: $(cat "$RUNNER_TEMP/previous-checks.log")"; then
-              record_failure_and_restore "Aider repair attempt $((attempt + 1)) failed"
-            fi
+              echo "## Current working-tree summary"
+              git status --short
+              git diff --stat
+            } >> "$HANDOFF"
+            # Do not keep retrying a model internally after 429. A bounded process
+            # timeout caps provider/library retries, then passes context to the next ID.
           done
 
-      - name: Upload diagnostics
+          if [ "$success" -ne 1 ]; then
+            echo "No configured model completed the task. Check model IDs, provider access, and free-tier quotas."
+            exit 1
+          fi
+
+          # Formatting is deterministic and does not need another paid model call.
+          cargo fmt --all
+
+      - name: Create candidate patch and reject workflow edits
+        id: patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add -N -- .
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              .github|.github/*|.git|.git/*)
+                echo "AI is not allowed to modify protected workflow/Git path: $path"
+                exit 1
+                ;;
+            esac
+          done < <(git diff --name-only -z HEAD)
+          if git diff --quiet HEAD; then
+            echo "No changes generated."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --binary HEAD > "$RUNNER_TEMP/ai-candidate.patch"
+          echo "present=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload candidate patch
+        if: steps.patch.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-candidate-patch
+          path: ${{ runner.temp }}/ai-candidate.patch
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload model logs and handoff
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ai-rust-loop-diagnostics
+          name: ai-model-logs
           path: |
-            ${{ runner.temp }}/aider.log
-            ${{ runner.temp }}/checks.log
-            LAST_ERROR.log
+            ${{ runner.temp }}/model-logs
+            ${{ runner.temp }}/ai-handoff.md
+          if-no-files-found: ignore
+          retention-days: 7
+
+  checks:
+    name: Parallel validation — ${{ matrix.check }}
+    needs: generate
+    if: needs.generate.outputs.patch == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [format, clippy, tests, benchmarks, dependency-audit]
+    steps:
+      - name: Checkout base revision (no secrets or write token)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download candidate patch
+        uses: actions/download-artifact@v4
+        with:
+          name: ai-candidate-patch
+          path: ${{ runner.temp }}/candidate
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Validate formatting
+        if: matrix.check == 'format'
+        run: |
+          git apply --check "$RUNNER_TEMP/candidate/ai-candidate.patch"
+          git apply "$RUNNER_TEMP/candidate/ai-candidate.patch"
+          cargo fmt --all -- --check
+
+      - name: Run Clippy
+        if: matrix.check == 'clippy'
+        run: |
+          git apply --check "$RUNNER_TEMP/candidate/ai-candidate.patch"
+          git apply "$RUNNER_TEMP/candidate/ai-candidate.patch"
+          cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Run tests
+        if: matrix.check == 'tests'
+        run: |
+          git apply --check "$RUNNER_TEMP/candidate/ai-candidate.patch"
+          git apply "$RUNNER_TEMP/candidate/ai-candidate.patch"
+          cargo test --all-targets --all-features
+
+      - name: Compare and run benchmarks
+        if: matrix.check == 'benchmarks'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/benchmark-results"
+          # Base and candidate are measured sequentially on this same runner.
+          cargo bench --bench baseline -- --save-baseline base 2>&1 | tee "$RUNNER_TEMP/benchmark-results/base.txt"
+          git apply --check "$RUNNER_TEMP/candidate/ai-candidate.patch"
+          git apply "$RUNNER_TEMP/candidate/ai-candidate.patch"
+          cargo bench --bench baseline -- --baseline base 2>&1 | tee "$RUNNER_TEMP/benchmark-results/compare.txt"
+          cargo bench --all-targets --all-features 2>&1 | tee "$RUNNER_TEMP/benchmark-results/all.txt"
+
+      - name: Upload benchmark reports
+        if: always() && matrix.check == 'benchmarks'
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-reports
+          path: ${{ runner.temp }}/benchmark-results
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Apply patch and audit dependencies
+        if: matrix.check == 'dependency-audit'
+        run: |
+          git apply --check "$RUNNER_TEMP/candidate/ai-candidate.patch"
+          git apply "$RUNNER_TEMP/candidate/ai-candidate.patch"
+          cargo install cargo-audit --locked
+          cargo audit
+
+  publish:
+    name: Commit validated progress directly to main
+    needs: [generate, checks]
+    if: needs.generate.outputs.patch == 'true' && needs.checks.result == 'success' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout base revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: true
+
+      - name: Download validated candidate patch
+        uses: actions/download-artifact@v4
+        with:
+          name: ai-candidate-patch
+          path: ${{ runner.temp }}/candidate
+
+      - name: Verify main has not moved, apply, and commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA" || {
+            echo "main moved while checks ran; refusing to publish stale patch"
+            exit 1
+          }
+          git apply --check "$RUNNER_TEMP/candidate/ai-candidate.patch"
+          git apply "$RUNNER_TEMP/candidate/ai-candidate.patch"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to publish."
+            exit 0
+          fi
+          git config user.name "AI-Builder-Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git commit -m "AI: add validated Rust browser progress"
+          git push origin HEAD:main

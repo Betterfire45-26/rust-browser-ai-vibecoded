@@ -67,3 +67,8 @@ Build a Rust-based browser application that pursues excellent compatibility, spe
 ## Acceptance policy
 
 A feature is complete only when its implementation, tests, error behavior, docs, and platform constraints are recorded. Performance claims require reproducible data. Compatibility is reported as measured coverage, not "any page". Security is continuously assessed and never described as perfect.
+
+## Current implementation status
+
+- `src/navigation.rs` implements initial Phase 1 address-bar input resolution (`resolve_address_input`), safe URL and origin validation (`ValidatedUrl`, `Origin` for ASCII `http`/`https` and `about:blank`), and bounded per-tab back/forward history (`NavigationHistory`) with unit tests covering behavior and security boundaries.
+- No windowing, rendering engine integration, networking, tabs UI, or full WHATWG/IDNA URL support is implemented yet.

@@ -71,4 +71,5 @@ A feature is complete only when its implementation, tests, error behavior, docs,
 ## Current implementation status
 
 - `src/navigation.rs` implements initial Phase 1 address-bar input resolution (`resolve_address_input`), safe URL and origin validation (`ValidatedUrl`, `Origin` for ASCII `http`/`https` and `about:blank`), and bounded per-tab back/forward history (`NavigationHistory`) with unit tests covering behavior and security boundaries.
-- No windowing, rendering engine integration, networking, tabs UI, or full WHATWG/IDNA URL support is implemented yet.
+- `src/tabs.rs` implements Phase 1 in-memory tab strip and per-tab load-lifecycle management (`TabManager`, `Tab`, `TabId`, `LoadState`, `LoadKind`, `TabError`), including bounded tab limits, active-tab tracking, private-tab cleanup, back/forward/reload/stop/error state transitions, title/error sanitization, and unit tests.
+- No windowing, rendering engine integration, networking, persistent storage, or full WHATWG/IDNA URL support is implemented yet.

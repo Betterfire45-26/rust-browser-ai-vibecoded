@@ -6,4 +6,5 @@ pub mod bookmarks;
 pub mod downloads;
 pub mod find;
 pub mod navigation;
+pub mod shortcuts;
 pub mod tabs;

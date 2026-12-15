@@ -9,3 +9,4 @@ pub mod history;
 pub mod navigation;
 pub mod shortcuts;
 pub mod tabs;
+pub mod zoom;

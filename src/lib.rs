@@ -7,6 +7,7 @@ pub mod downloads;
 pub mod find;
 pub mod history;
 pub mod navigation;
+pub mod profiles;
 pub mod shortcuts;
 pub mod tabs;
 pub mod zoom;
